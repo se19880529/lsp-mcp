@@ -85,6 +85,22 @@ export const GetCodeActionsArgsSchema = z.object({
   end_column: z.number().describe(`End column position`),
 });
 
+export const FindReferencesArgsSchema = z.object({
+  file_path: z.string().describe(`Path to the file`),
+  language_id: z.string().describe(`The programming language the file is written in`),
+  line: z.number().describe(`Line number`),
+  column: z.number().describe(`Column position`),
+  include_declaration: z.boolean().optional().default(false)
+    .describe("Whether to include the declaration location in the returned references"),
+});
+
+export const FindImplementationsArgsSchema = z.object({
+  file_path: z.string().describe(`Path to the file`),
+  language_id: z.string().describe(`The programming language the file is written in`),
+  line: z.number().describe(`Line number`),
+  column: z.number().describe(`Column position`),
+});
+
 export const OpenDocumentArgsSchema = z.object({
   file_path: z.string().describe(`Path to the file to open`),
   language_id: z.string().describe(`The programming language the file is written in`),

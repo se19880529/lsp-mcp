@@ -1,5 +1,7 @@
 import { spawn } from "child_process";
+import * as fs from "fs/promises";
 import path from "path";
+import { pathToFileURL } from "url";
 import { LSPMessage, DiagnosticUpdateCallback, LoggingLevel } from "./types/index.js";
 import { debug, info, notice, warning, log, logError } from "./logging/index.js";
 
@@ -15,9 +17,11 @@ export class LSPClient {
   private lspServerArgs: string[];
   private openedDocuments: Set<string> = new Set();
   private documentVersions: Map<string, number> = new Map();
+  private documentTexts: Map<string, string> = new Map();
   private processingQueue: boolean = false;
   private documentDiagnostics: Map<string, any[]> = new Map();
   private diagnosticSubscribers: Set<DiagnosticUpdateCallback> = new Set();
+  private workspaceFolders: Array<{ uri: string, name: string }> = [];
 
   constructor(lspServerPath: string, lspServerArgs: string[] = []) {
     this.lspServerPath = lspServerPath;
@@ -142,12 +146,19 @@ export class LSPClient {
       const promise = this.responsePromises.get(message.id!);
       if (promise) {
         if (message.error) {
-          promise.reject(message.error);
+          promise.reject(this.createLspResponseError(message.error));
         } else {
           promise.resolve(message.result);
         }
         this.responsePromises.delete(message.id!);
       }
+    }
+
+    // Handle requests sent from the language server to the client.
+    // More complete clients such as VS Code answer these; some servers wait on
+    // them before enabling richer workspace features.
+    if ('id' in message && message.method && message.result === undefined && message.error === undefined) {
+      await this.handleServerRequest(message);
     }
 
     // Store server capabilities from initialize response
@@ -185,6 +196,153 @@ export class LSPClient {
         }
       }
     }
+  }
+
+  private createLspResponseError(error: any): Error {
+    if (error instanceof Error) {
+      return error;
+    }
+
+    if (error && typeof error === "object") {
+      const code = error.code !== undefined ? `LSP error ${error.code}` : "LSP error";
+      const message = error.message || JSON.stringify(error);
+      const data = error.data !== undefined ? ` data=${JSON.stringify(error.data)}` : "";
+      return new Error(`${code}: ${message}${data}`);
+    }
+
+    return new Error(String(error));
+  }
+
+  private async handleServerRequest(message: LSPMessage): Promise<void> {
+    try {
+      switch (message.method) {
+        case "client/registerCapability":
+        case "client/unregisterCapability":
+        case "window/workDoneProgress/create":
+        case "workspace/semanticTokens/refresh":
+        case "workspace/inlayHint/refresh":
+        case "workspace/diagnostic/refresh":
+        case "workspace/inlineValue/refresh":
+        case "workspace/foldingRange/refresh":
+          this.sendResponse(message.id!, null);
+          return;
+
+        case "workspace/configuration": {
+          const items = Array.isArray(message.params?.items) ? message.params.items : [];
+          this.sendResponse(message.id!, items.map((item: any) => this.getConfigurationValue(item?.section)));
+          return;
+        }
+
+        case "workspace/workspaceFolders":
+          this.sendResponse(message.id!, this.workspaceFolders.length > 0 ? this.workspaceFolders : null);
+          return;
+
+        case "window/showMessageRequest":
+          this.sendResponse(message.id!, null);
+          return;
+
+        case "window/showDocument":
+          this.sendResponse(message.id!, { success: false });
+          return;
+
+        case "workspace/applyEdit":
+          this.sendResponse(message.id!, { applied: false });
+          return;
+
+        default:
+          warning(`Unhandled LSP server request: ${message.method}`);
+          this.sendResponse(message.id!, null);
+          return;
+      }
+    } catch (error) {
+      warning(`Error handling server request ${message.method}: ${error instanceof Error ? error.message : String(error)}`);
+      this.sendErrorResponse(message.id!, -32603, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private getConfigurationValue(section?: string): any {
+    const configuration: any = {
+      dotnet: {
+        defaultSolution: "",
+        completion: {
+          showCompletionItemsFromUnimportedNamespaces: true,
+          showNameCompletionSuggestions: true,
+          provideRegexCompletions: true,
+          triggerCompletionInArgumentLists: true
+        },
+        backgroundAnalysis: {
+          analyzerDiagnosticsScope: "openFiles",
+          compilerDiagnosticsScope: "openFiles"
+        },
+        inlayHints: {
+          enableInlayHintsForIndexerParameters: false,
+          enableInlayHintsForLiteralParameters: false,
+          enableInlayHintsForObjectCreationParameters: false,
+          enableInlayHintsForOtherParameters: false,
+          enableInlayHintsForParameters: false,
+          suppressInlayHintsForParametersThatDifferOnlyBySuffix: false,
+          suppressInlayHintsForParametersThatMatchArgumentName: false,
+          suppressInlayHintsForParametersThatMatchMethodIntent: false,
+          enableInlayHintsForImplicitObjectCreation: false,
+          enableInlayHintsForImplicitVariableTypes: false,
+          enableInlayHintsForLambdaParameterTypes: false,
+          enableInlayHintsForTypes: false
+        },
+        server: {
+          startTimeout: 120000,
+          waitForDebugger: false,
+          extensionPaths: null,
+          crashDumpPath: null,
+          suppressLspErrorToasts: false,
+          suppressMiscellaneousFilesToasts: false,
+          useServerGC: true,
+          environmentVariables: {},
+          sourceGeneratorExecution: "Balanced",
+          useOmnisharp: false
+        }
+      },
+      csharp: {
+        inlayHints: {
+          enableInlayHintsForImplicitObjectCreation: false,
+          enableInlayHintsForImplicitVariableTypes: false,
+          enableInlayHintsForLambdaParameterTypes: false,
+          enableInlayHintsForTypes: false
+        },
+        referencesCodeLens: {
+          enabled: true,
+          filteredSymbols: []
+        },
+        testsCodeLens: {
+          enabled: true
+        },
+        maxProjectFileCountForDiagnosticAnalysis: 1000
+      },
+      omnisharp: {
+        enableEditorConfigSupport: true,
+        enableMsBuildLoadProjectsOnDemand: false,
+        enableAsyncCompletion: false,
+        enableRoslynAnalyzers: false,
+        enableDecompilationSupport: true,
+        enableImportCompletion: false,
+        analyzeOpenDocumentsOnly: false
+      }
+    };
+
+    if (!section) {
+      return configuration;
+    }
+
+    const parts = section.split(".");
+    let current = configuration;
+    for (const part of parts) {
+      if (current === undefined || current === null || !(part in current)) {
+        return null;
+      }
+
+      current = current[part];
+    }
+
+    return current;
   }
 
   private getLSPMethodLogLevel(method: string): LoggingLevel {
@@ -235,9 +393,10 @@ export class LSPClient {
       const timeoutId = setTimeout(() => {
         if (this.responsePromises.has(id)) {
           this.responsePromises.delete(id);
+          this.sendNotification("$/cancelRequest", { id });
           reject(new Error(`Timeout waiting for response to ${method} request`));
         }
-      }, 10000); // 10 second timeout
+      }, 60000); // Some language servers need time to load large workspaces.
 
       // Store promise with cleanup for timeout
       this.responsePromises.set(id, {
@@ -258,6 +417,40 @@ export class LSPClient {
     this.process.stdin.write(header + content);
 
     return promise;
+  }
+
+  private sendResponse(id: string | number, result: any): void {
+    if (!this.process) {
+      console.error("LSP process not started. Please call start_lsp first.");
+      return;
+    }
+
+    const response: LSPMessage = {
+      jsonrpc: "2.0",
+      id,
+      result
+    };
+
+    const content = JSON.stringify(response);
+    const header = `Content-Length: ${Buffer.byteLength(content)}\r\n\r\n`;
+    this.process.stdin.write(header + content);
+  }
+
+  private sendErrorResponse(id: string | number, code: number, message: string): void {
+    if (!this.process) {
+      console.error("LSP process not started. Please call start_lsp first.");
+      return;
+    }
+
+    const response: LSPMessage = {
+      jsonrpc: "2.0",
+      id,
+      error: { code, message }
+    };
+
+    const content = JSON.stringify(response);
+    const header = `Content-Length: ${Buffer.byteLength(content)}\r\n\r\n`;
+    this.process.stdin.write(header + content);
   }
 
   private sendNotification(method: string, params?: any): void {
@@ -299,13 +492,62 @@ export class LSPClient {
       }
 
       info("Initializing LSP connection...");
+      const resolvedRoot = path.resolve(rootDirectory);
+      const rootUri = pathToFileURL(resolvedRoot).href;
+      this.workspaceFolders = [
+        {
+          uri: rootUri,
+          name: path.basename(resolvedRoot) || resolvedRoot
+        }
+      ];
       await this.sendRequest("initialize", {
-        processId: process.pid,
+        processId: null,
         clientInfo: {
-          name: "lsp-mcp-server"
+          name: "Visual Studio Code",
+          version: "1.0.0"
         },
-        rootUri: "file://" + path.resolve(rootDirectory),
+        locale: "en",
+        rootPath: resolvedRoot,
+        rootUri,
         capabilities: {
+          workspace: {
+            applyEdit: false,
+            configuration: true,
+            workspaceFolders: true,
+            didChangeWatchedFiles: {
+              dynamicRegistration: true
+            },
+            fileOperations: {
+              didCreate: true,
+              didRename: true,
+              didDelete: true,
+              willCreate: true,
+              willRename: true,
+              willDelete: true
+            }
+          },
+          window: {
+            workDoneProgress: true,
+            showDocument: {
+              support: true
+            },
+            showMessage: {
+              messageActionItem: {
+                additionalPropertiesSupport: true
+              }
+            }
+          },
+          general: {
+            positionEncodings: ["utf-16"],
+            regularExpressions: {
+              engine: "ECMAScript",
+              version: "ES2020"
+            },
+            markdown: {
+              parser: "marked",
+              version: "1.1.0"
+            }
+          },
           textDocument: {
             hover: {
               contentFormat: ["markdown", "plaintext"]
@@ -316,6 +558,12 @@ export class LSPClient {
               }
             },
             codeAction: {
+              dynamicRegistration: true
+            },
+            references: {
+              dynamicRegistration: true
+            },
+            implementation: {
               dynamicRegistration: true
             },
             diagnostic: {
@@ -329,11 +577,15 @@ export class LSPClient {
               dataSupport: true
             }
           }
-        }
+        },
+        initializationOptions: {},
+        trace: "off",
+        workspaceFolders: this.workspaceFolders
       });
 
       this.sendNotification("initialized", {});
       this.initialized = true;
+      await this.openDefaultSolutionOrProjects(resolvedRoot);
       notice("LSP connection initialized successfully");
     } catch (error) {
       logError("Failed to initialize LSP connection:", error);
@@ -347,8 +599,16 @@ export class LSPClient {
       throw new Error("LSP client not initialized. Please call start_lsp first.");
     }
 
-    // If document is already open, update it instead of reopening
+    // If document is already open, update it only when the content actually
+    // changed. VS Code does not send didChange before every semantic request,
+    // and Roslyn may cancel in-flight hover/reference work after a redundant
+    // document change notification.
     if (this.openedDocuments.has(uri)) {
+      if (this.documentTexts.get(uri) === text) {
+        debug(`Document already open with unchanged content: ${uri}`);
+        return;
+      }
+
       // Get current version and increment
       const currentVersion = this.documentVersions.get(uri) || 1;
       const newVersion = currentVersion + 1;
@@ -368,6 +628,7 @@ export class LSPClient {
 
       // Update version
       this.documentVersions.set(uri, newVersion);
+      this.documentTexts.set(uri, text);
       return;
     }
 
@@ -384,6 +645,7 @@ export class LSPClient {
     // Mark document as open and initialize version
     this.openedDocuments.add(uri);
     this.documentVersions.set(uri, 1);
+    this.documentTexts.set(uri, text);
   }
 
   // Check if a document is open
@@ -413,6 +675,7 @@ export class LSPClient {
       // Remove from tracking
       this.openedDocuments.delete(uri);
       this.documentVersions.delete(uri);
+      this.documentTexts.delete(uri);
     } else {
       debug(`Document not open: ${uri}`);
     }
@@ -487,6 +750,7 @@ export class LSPClient {
       }
     } catch (error) {
       warning(`Error getting hover information: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
     }
 
     return '';
@@ -513,6 +777,7 @@ export class LSPClient {
       }
     } catch (error) {
       warning(`Error getting completions: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
     }
 
     return [];
@@ -540,6 +805,98 @@ export class LSPClient {
       }
     } catch (error) {
       warning(`Error getting code actions: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+
+    return [];
+  }
+
+  private async openDefaultSolutionOrProjects(rootDirectory: string): Promise<void> {
+    try {
+      const entries = await fs.readdir(rootDirectory, { withFileTypes: true });
+      const solutionFiles = entries
+        .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".sln"))
+        .map(entry => path.join(rootDirectory, entry.name))
+        .sort();
+
+      if (solutionFiles.length > 0) {
+        const preferredSolution = solutionFiles.find(solution =>
+          path.basename(solution, ".sln").toLowerCase() === path.basename(rootDirectory).toLowerCase()
+        ) || solutionFiles[0];
+
+        this.sendNotification("solution/open", {
+          solution: pathToFileURL(preferredSolution).href
+        });
+        info(`Requested Roslyn to open solution: ${preferredSolution}`);
+        return;
+      }
+
+      const projectFiles = entries
+        .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith(".csproj"))
+        .map(entry => pathToFileURL(path.join(rootDirectory, entry.name)).href)
+        .sort();
+
+      if (projectFiles.length > 0) {
+        this.sendNotification("project/open", {
+          projects: projectFiles
+        });
+        info(`Requested Roslyn to open ${projectFiles.length} project file(s)`);
+      }
+    } catch (error) {
+      warning(`Error opening default solution/projects: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async findReferences(uri: string, position: { line: number, character: number }, includeDeclaration: boolean = false): Promise<any[]> {
+    // Check if initialized, but don't auto-initialize
+    if (!this.initialized) {
+      throw new Error("LSP client not initialized. Please call start_lsp first.");
+    }
+
+    debug(`Finding references at location: ${uri} (${position.line}:${position.character})`);
+
+    try {
+      const response = await this.sendRequest<any>("textDocument/references", {
+        textDocument: { uri },
+        position,
+        context: {
+          includeDeclaration
+        }
+      });
+
+      if (Array.isArray(response)) {
+        return response;
+      }
+    } catch (error) {
+      warning(`Error finding references: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+
+    return [];
+  }
+
+  async findImplementations(uri: string, position: { line: number, character: number }): Promise<any[]> {
+    // Check if initialized, but don't auto-initialize
+    if (!this.initialized) {
+      throw new Error("LSP client not initialized. Please call start_lsp first.");
+    }
+
+    debug(`Finding implementations at location: ${uri} (${position.line}:${position.character})`);
+
+    try {
+      const response = await this.sendRequest<any>("textDocument/implementation", {
+        textDocument: { uri },
+        position
+      });
+
+      if (Array.isArray(response)) {
+        return response;
+      } else if (response) {
+        return [response];
+      }
+    } catch (error) {
+      warning(`Error finding implementations: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
     }
 
     return [];
@@ -569,6 +926,8 @@ export class LSPClient {
       this.sendNotification("exit");
       this.initialized = false;
       this.openedDocuments.clear();
+      this.documentVersions.clear();
+      this.documentTexts.clear();
       notice("LSP connection shut down successfully");
     } catch (error) {
       logError("Error shutting down LSP connection:", error);
@@ -606,6 +965,7 @@ export class LSPClient {
     this.serverCapabilities = null;
     this.openedDocuments.clear();
     this.documentVersions.clear();
+    this.documentTexts.clear();
     this.processingQueue = false;
     this.documentDiagnostics.clear();
     this.clearDiagnosticSubscribers();

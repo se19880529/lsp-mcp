@@ -117,6 +117,30 @@ The tests verify the following functionality:
 
 The test project is located in `test/ts-project/` and contains TypeScript files with intentional errors to test diagnostic feedback.
 
+## For Unity
+
+Unity的c#的lsp，打开方式是c:\Users\Administrator\.vscode\extensions\ms-dotnettools.csharp-2.130.5-win32-x64\.roslyn\Microsoft.CodeAnalysis.LanguageServer.exe
+1 build一个node脚本
+```
+npm run build
+# 产出物在dist/index.js里
+```
+2 将mcp的路径配置成node跑上面的脚本
+```
+args = ['E:\mcp\lsp-mcp\dist\index.js', "csharp", 'c:\Users\Administrator\.vscode\extensions\ms-dotnettools.csharp-2.130.5-win32-x64\.roslyn\Microsoft.CodeAnalysis.LanguageServer.exe', "--stdio",
+  "--autoLoadProjects",
+  "--csharpDesignTimePath",
+  'c:\Users\Administrator\.vscode\extensions\ms-dotnettools.csharp-2.130.5-win32-x64\.razorExtension\Targets\Microsoft.CSharpExtension.DesignTime.targets',
+  "--extensionLogDirectory",
+  'E:\debussy-client\.codex_lsp_logs',
+  "--logLevel",
+  "Trace"]
+command = "node"
+enabled = true
+env = { LOG_LEVEL = "error" }
+```
+
+
 ## Usage
 
 Run the MCP server by providing the path to the LSP executable and any arguments to pass to the LSP server:

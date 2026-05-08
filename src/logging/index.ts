@@ -51,14 +51,15 @@ export const log = (level: LoggingLevel, ...args: any[]): void => {
     typeof arg === 'object' ? JSON.stringify(arg, null, 2) : String(arg)
   ).join(' ');
 
-  // Format for console output with color coding
-  let consoleMethod = originalConsoleLog; // Use original methods to prevent recursion
+  // MCP stdio servers must never write logs to stdout, which carries protocol
+  // frames. Use stderr for all local log output.
+  let consoleMethod = originalConsoleError; // Use original methods to prevent recursion
   let consolePrefix = '';
 
   switch(level) {
     case 'debug':
       consolePrefix = '\x1b[90m[DEBUG]\x1b[0m'; // Gray
-      consoleMethod = originalConsoleWarn || originalConsoleLog;
+      consoleMethod = originalConsoleError;
       break;
     case 'info':
       consolePrefix = '\x1b[36m[INFO]\x1b[0m'; // Cyan
@@ -68,7 +69,7 @@ export const log = (level: LoggingLevel, ...args: any[]): void => {
       break;
     case 'warning':
       consolePrefix = '\x1b[33m[WARNING]\x1b[0m'; // Yellow
-      consoleMethod = originalConsoleWarn || originalConsoleLog;
+      consoleMethod = originalConsoleError;
       break;
     case 'error':
       consolePrefix = '\x1b[31m[ERROR]\x1b[0m'; // Red
@@ -125,7 +126,7 @@ export const setLogLevel = (level: LoggingLevel): void => {
 
   // Always log this message regardless of the new log level
   // Use notice level to ensure it's visible
-  originalConsoleLog(`\x1b[32m[NOTICE]\x1b[0m Log level changed from ${oldLevel} to ${level}`);
+  originalConsoleError(`\x1b[32m[NOTICE]\x1b[0m Log level changed from ${oldLevel} to ${level}`);
 
   // Also log through standard channels
   log('notice', `Log level set to: ${level}`);

@@ -1,11 +1,14 @@
 import * as fs from "fs/promises";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import {
   GetInfoOnLocationArgsSchema,
   GetCompletionsArgsSchema,
   GetCodeActionsArgsSchema,
+  FindReferencesArgsSchema,
+  FindImplementationsArgsSchema,
   OpenDocumentArgsSchema,
   CloseDocumentArgsSchema,
   GetDiagnosticsArgsSchema,
@@ -21,7 +24,7 @@ import { activateExtension, deactivateExtension, listActiveExtensions } from "..
 
 // Create a file URI from a file path
 export const createFileUri = (filePath: string): string => {
-  return `file://${path.resolve(filePath)}`;
+  return pathToFileURL(path.resolve(filePath)).href;
 };
 
 // Check if LSP client is initialized
@@ -126,6 +129,66 @@ export const getToolHandlers = (lspClient: LSPClient | null, lspServerPath: stri
 
         return {
           content: [{ type: "text", text: JSON.stringify(codeActions, null, 2) }],
+        };
+      }
+    },
+
+    "find_references": {
+      schema: FindReferencesArgsSchema,
+      handler: async (args: any) => {
+        debug(`Finding references in file: ${args.file_path} (${args.line}:${args.column})`);
+
+        checkLspClientInitialized(lspClient);
+
+        // Read the file content
+        const fileContent = await fs.readFile(args.file_path, 'utf-8');
+
+        // Create a file URI
+        const fileUri = createFileUri(args.file_path);
+
+        // Open the document in the LSP server (won't reopen if already open)
+        await lspClient!.openDocument(fileUri, fileContent, args.language_id);
+
+        // Find references at the location
+        const references = await lspClient!.findReferences(fileUri, {
+          line: args.line - 1, // LSP is 0-based
+          character: args.column - 1
+        }, args.include_declaration);
+
+        debug(`Returned ${references.length} references`);
+
+        return {
+          content: [{ type: "text", text: JSON.stringify(references, null, 2) }],
+        };
+      }
+    },
+
+    "find_implementations": {
+      schema: FindImplementationsArgsSchema,
+      handler: async (args: any) => {
+        debug(`Finding implementations in file: ${args.file_path} (${args.line}:${args.column})`);
+
+        checkLspClientInitialized(lspClient);
+
+        // Read the file content
+        const fileContent = await fs.readFile(args.file_path, 'utf-8');
+
+        // Create a file URI
+        const fileUri = createFileUri(args.file_path);
+
+        // Open the document in the LSP server (won't reopen if already open)
+        await lspClient!.openDocument(fileUri, fileContent, args.language_id);
+
+        // Find implementations at the location
+        const implementations = await lspClient!.findImplementations(fileUri, {
+          line: args.line - 1, // LSP is 0-based
+          character: args.column - 1
+        });
+
+        debug(`Returned ${implementations.length} implementations`);
+
+        return {
+          content: [{ type: "text", text: JSON.stringify(implementations, null, 2) }],
         };
       }
     },
@@ -333,6 +396,16 @@ export const getToolDefinitions = () => {
       name: "get_code_actions",
       description: "Get code actions for a specific range in a file. Use this tool to obtain available refactorings, quick fixes, and other code modifications that can be applied to a selected code range. Examples include adding imports, fixing errors, or implementing interfaces. Requires the file to be opened first.",
       inputSchema: zodToJsonSchema(GetCodeActionsArgsSchema) as ToolInput,
+    },
+    {
+      name: "find_references",
+      description: "Find references to the symbol at a specific location in a file using LSP textDocument/references. Use this to locate code usages of classes, methods, fields, properties, and other symbols. Requires the file to be opened first.",
+      inputSchema: zodToJsonSchema(FindReferencesArgsSchema) as ToolInput,
+    },
+    {
+      name: "find_implementations",
+      description: "Find implementations of the symbol at a specific location in a file using LSP textDocument/implementation. Use this to locate implementing or derived symbols when the language server supports implementation lookup. Requires the file to be opened first.",
+      inputSchema: zodToJsonSchema(FindImplementationsArgsSchema) as ToolInput,
     },
     {
       name: "restart_lsp_server",
